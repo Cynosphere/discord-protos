@@ -92,21 +92,50 @@ UserSettingsImpl = {
 // This must be run early
 const PRELOAD_SCRIPT = readFileSync(join(__dirname, "..", "scripts", "preload.js"), "utf8");
 const PARSE_SCRIPT = readFileSync(join(__dirname, "..", "scripts", "parse.js"), "utf8");
+const LOAD_CHUNKS_SCRIPT = readFileSync(join(__dirname, "..", "scripts", "forceLoadChunks.js"), "utf8");
 
 interface Proto {
     package: string;
     data: string;
 }
 
+const BLOCK_RESOURCES = ["image", "font", "media"];
+
 async function main() {
     const browser = await puppeteer.launch();
 
     const page = await browser.newPage();
+    await page.setRequestInterception(true);
     page.on("console", (msg) => console.debug(msg.text()));
+
+    page.on("request", (request) => {
+        const resourceType = request.resourceType();
+        const url = request.url();
+
+
+        // slight speed up
+        if (BLOCK_RESOURCES.includes(resourceType)) {
+            request.abort();
+            return;
+        }
+
+        // block scripts that replace webpackRequire, otherwise forced chunk loading fails
+        const scriptName = url.match(/\/assets\/([a-zA-Z]+)\.[a-f0-9]+\.js$/);
+        if (scriptName?.[1] != null) {
+            if (scriptName[1] !== "web") {
+                request.abort();
+                return;
+            }
+        }
+
+        request.continue();
+    })
 
     // Preload script grabs the objects
     await page.evaluateOnNewDocument(PRELOAD_SCRIPT);
     await page.goto("https://canary.discord.com/app", { waitUntil: "networkidle0" });
+
+    await page.evaluate(LOAD_CHUNKS_SCRIPT);
 
     const protos = await page.evaluate(`${PARSE_SCRIPT}; protos`) as unknown as Record<string, Proto>;
     await browser.close();
